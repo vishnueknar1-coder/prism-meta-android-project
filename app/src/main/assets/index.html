@@ -56,8 +56,8 @@
     }
 
     body.glass-subtle {
-      --glass-blur: 16px;
-      --glass-sat: 145%;
+      --glass-blur: 10px;
+      --glass-sat: 130%;
     }
 
     * {
@@ -92,11 +92,9 @@
     .orb {
       position: absolute;
       border-radius: 9999px;
-      filter: blur(80px);
-      opacity: 0.58;
-      will-change: transform;
-      animation: floatOrb 22s ease-in-out infinite alternate;
+      opacity: 0.45;
     }
+
 
     body.theme-light .orb {
       opacity: 0.46;
@@ -1878,19 +1876,6 @@ trailer << /Root 1 0 R /Info 5 0 R >>
 
         if (window.lucide) lucide.createIcons();
       }
-
-      // =========================================================================
-      // Event Wiring
-      // =========================================================================
-      // Interactive liquid specular pointer tracking
-      document.addEventListener('pointermove', (e) => {
-        const cards = document.querySelectorAll('.liquid-glass');
-        for (const card of cards) {
-          const rect = card.getBoundingClientRect();
-          card.style.setProperty('--mx', (e.clientX - rect.left) + 'px');
-          card.style.setProperty('--my', (e.clientY - rect.top) + 'px');
-        }
-      }, { passive: true });
 
       // Theme & Glass Depth
       document.getElementById('btnThemeToggle').addEventListener('click', () => {
