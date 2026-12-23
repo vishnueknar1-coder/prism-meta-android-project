@@ -1,8 +1,6 @@
 package com.prismmeta.app;
 
-import android.Manifest;
 import android.annotation.SuppressLint;
-import android.content.pm.PackageManager;
 import android.content.ClipData;
 import android.content.ContentValues;
 import android.content.Intent;
@@ -24,9 +22,8 @@ import android.widget.Toast;
 
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
-import androidx.core.app.ActivityCompat;
-import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 
 import org.json.JSONArray;
@@ -48,8 +45,11 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public class MainActivity extends AppCompatActivity {
+    private static final int REQ_MEDIA_PERMS = 1001;
+
     private WebView webView;
     private ValueCallback<Uri[]> filePathCallback;
+    private Intent pendingPermissionIntent;
     private volatile boolean pageLoaded = false;
 
     private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor();
@@ -77,13 +77,15 @@ public class MainActivity extends AppCompatActivity {
         final String mime;
         final long size;
         final File file;
+        final boolean recovered;
 
-        IncomingItem(String id, String name, String mime, long size, File file) {
+        IncomingItem(String id, String name, String mime, long size, File file, boolean recovered) {
             this.id = id;
             this.name = name;
             this.mime = mime;
             this.size = size;
             this.file = file;
+            this.recovered = recovered;
         }
     }
 
@@ -133,9 +135,7 @@ public class MainActivity extends AppCompatActivity {
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
             public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
-                if (filePathCallback != null) {
-                    filePathCallback.onReceiveValue(null);
-                }
+                if (filePathCallback != null) filePathCallback.onReceiveValue(null);
                 filePathCallback = callback;
                 Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                 intent.addCategory(Intent.CATEGORY_OPENABLE);
@@ -146,14 +146,25 @@ public class MainActivity extends AppCompatActivity {
             }
         });
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_MEDIA_LOCATION)
-                != PackageManager.PERMISSION_GRANTED) {
-                ActivityCompat.requestPermissions(this, new String[]{ Manifest.permission.ACCESS_MEDIA_LOCATION }, 1001);
-            }
+        Intent launchIntent = getIntent();
+        boolean shareLaunch = isShareIntent(launchIntent);
+        if (MediaResolver.requestMissingPermissions(this, REQ_MEDIA_PERMS)) {
+            if (shareLaunch) pendingPermissionIntent = launchIntent;
+        } else if (shareLaunch) {
+            handleIncomingIntent(launchIntent);
         }
-        handleIncomingIntent(getIntent());
+
         webView.loadUrl("file:///android_asset/index.html");
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_MEDIA_PERMS && pendingPermissionIntent != null) {
+            Intent deferred = pendingPermissionIntent;
+            pendingPermissionIntent = null;
+            handleIncomingIntent(deferred);
+        }
     }
 
     @Override
@@ -171,16 +182,19 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     public void onBackPressed() {
-        if (webView != null && webView.canGoBack()) {
-            webView.goBack();
-        } else {
-            super.onBackPressed();
-        }
+        if (webView != null && webView.canGoBack()) webView.goBack();
+        else super.onBackPressed();
+    }
+
+    private boolean isShareIntent(Intent intent) {
+        if (intent == null) return false;
+        String action = intent.getAction();
+        return Intent.ACTION_SEND.equals(action) || Intent.ACTION_SEND_MULTIPLE.equals(action);
     }
 
     @SuppressWarnings("deprecation")
     private void handleIncomingIntent(Intent intent) {
-        if (intent == null) return;
+        if (!isShareIntent(intent)) return;
         String action = intent.getAction();
         List<Uri> uris = new ArrayList<>();
 
@@ -196,6 +210,13 @@ public class MainActivity extends AppCompatActivity {
             if (list != null) uris.addAll(list);
         }
 
+        if (uris.isEmpty() && intent.getClipData() != null) {
+            ClipData cd = intent.getClipData();
+            for (int i = 0; i < cd.getItemCount(); i++) {
+                Uri u = cd.getItemAt(i).getUri();
+                if (u != null) uris.add(u);
+            }
+        }
         if (uris.isEmpty()) return;
 
         ioExecutor.execute(() -> {
@@ -208,13 +229,15 @@ public class MainActivity extends AppCompatActivity {
                     String mime = getContentResolver().getType(uri);
                     if (mime == null || mime.isEmpty()) mime = "application/octet-stream";
 
+                    MediaResolver.ResolvedStream resolved = MediaResolver.openBestStream(this, uri, name, mime);
+                    if (resolved.stream == null) continue;
+
                     String id = UUID.randomUUID().toString();
                     File dest = new File(dir, id + ".bin");
                     long total = 0;
 
-                    try (InputStream in = openOriginalOrFallback(uri);
+                    try (InputStream in = resolved.stream;
                          FileOutputStream out = new FileOutputStream(dest)) {
-                        if (in == null) continue;
                         byte[] buf = new byte[16384];
                         int read;
                         while ((read = in.read(buf)) != -1) {
@@ -223,11 +246,15 @@ public class MainActivity extends AppCompatActivity {
                         }
                     }
 
-                    IncomingItem item = new IncomingItem(id, name, mime, total, dest);
+                    IncomingItem item = new IncomingItem(id, name, mime, total, dest, resolved.recoveredOriginal);
                     incomingFiles.put(id, item);
                     pendingShares.add(item);
                 } catch (Exception e) {
-                    runOnUiThread(() -> Toast.makeText(MainActivity.this, "Could not read shared file: " + e.getMessage(), Toast.LENGTH_SHORT).show());
+                    runOnUiThread(() -> Toast.makeText(
+                        MainActivity.this,
+                        "Could not read shared file: " + e.getMessage(),
+                        Toast.LENGTH_SHORT
+                    ).show());
                 }
             }
             notifyWebOfPendingShares();
@@ -239,17 +266,6 @@ public class MainActivity extends AppCompatActivity {
         runOnUiThread(() -> webView.evaluateJavascript(
             "if (window.__prismPullPendingShares) { window.__prismPullPendingShares(); }", null
         ));
-    }
-
-    private InputStream openOriginalOrFallback(Uri uri) throws Exception {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && uri != null
-            && "content".equals(uri.getScheme()) && MediaStore.AUTHORITY.equals(uri.getAuthority())) {
-            try {
-                InputStream orig = getContentResolver().openInputStream(MediaStore.setRequireOriginal(uri));
-                if (orig != null) return orig;
-            } catch (Exception ignored) {}
-        }
-        return getContentResolver().openInputStream(uri);
     }
 
     private String resolveDisplayName(Uri uri) {
@@ -308,14 +324,11 @@ public class MainActivity extends AppCompatActivity {
                 String safeName = sanitizeFileName(fileName);
                 String safeMime = (mimeType == null || mimeType.isEmpty()) ? "application/octet-stream" : mimeType;
                 String safeMode = "share".equals(mode) ? "share" : "download";
-
                 File dir = new File(getCacheDir(), "share".equals(safeMode) ? "shared_clean" : "transfers");
                 if (!dir.exists()) dir.mkdirs();
 
                 String sessionId = UUID.randomUUID().toString();
-                File temp = "share".equals(safeMode)
-                    ? new File(dir, safeName)
-                    : new File(dir, sessionId + ".tmp");
+                File temp = "share".equals(safeMode) ? new File(dir, safeName) : new File(dir, sessionId + ".tmp");
                 if (temp.exists()) temp.delete();
 
                 outgoingSessions.put(sessionId, new TransferSession(temp, safeName, safeMime, safeMode));
@@ -347,9 +360,7 @@ public class MainActivity extends AppCompatActivity {
             try {
                 if ("share".equals(session.mode)) {
                     Uri contentUri = FileProvider.getUriForFile(
-                        MainActivity.this,
-                        getPackageName() + ".fileprovider",
-                        session.tempFile
+                        MainActivity.this, getPackageName() + ".fileprovider", session.tempFile
                     );
                     runOnUiThread(() -> {
                         Intent shareIntent = new Intent(Intent.ACTION_SEND);
@@ -364,18 +375,14 @@ public class MainActivity extends AppCompatActivity {
                     streamFileToDownloads(session.tempFile, session.fileName, session.mimeType);
                     session.tempFile.delete();
                     runOnUiThread(() -> Toast.makeText(
-                        MainActivity.this,
-                        "Saved to Downloads: " + session.fileName,
-                        Toast.LENGTH_LONG
+                        MainActivity.this, "Saved to Downloads: " + session.fileName, Toast.LENGTH_LONG
                     ).show());
                     return "OK:DOWNLOADED";
                 }
             } catch (Exception e) {
                 session.tempFile.delete();
                 runOnUiThread(() -> Toast.makeText(
-                    MainActivity.this,
-                    "Transfer failed: " + e.getMessage(),
-                    Toast.LENGTH_LONG
+                    MainActivity.this, "Transfer failed: " + e.getMessage(), Toast.LENGTH_LONG
                 ).show());
                 return "ERR:" + e.getMessage();
             }
@@ -384,9 +391,7 @@ public class MainActivity extends AppCompatActivity {
         @JavascriptInterface
         public void abortTransfer(String sessionId) {
             TransferSession session = outgoingSessions.remove(sessionId);
-            if (session != null && session.tempFile.exists()) {
-                session.tempFile.delete();
-            }
+            if (session != null && session.tempFile.exists()) session.tempFile.delete();
         }
 
         @JavascriptInterface
@@ -400,6 +405,7 @@ public class MainActivity extends AppCompatActivity {
                     obj.put("name", item.name);
                     obj.put("mime", item.mime);
                     obj.put("size", item.size);
+                    obj.put("recovered", item.recovered);
                     arr.put(obj);
                 } catch (Exception ignored) {}
             }
@@ -425,19 +431,14 @@ public class MainActivity extends AppCompatActivity {
         @JavascriptInterface
         public void releaseIncomingFile(String id) {
             IncomingItem item = incomingFiles.remove(id);
-            if (item != null && item.file.exists()) {
-                item.file.delete();
-            }
+            if (item != null && item.file.exists()) item.file.delete();
         }
 
         @JavascriptInterface
         public void saveBase64File(String base64Data, String fileName, String mimeType) {
             String sid = beginTransfer(fileName, mimeType, "download");
-            if (!sid.isEmpty() && appendTransferChunk(sid, base64Data)) {
-                finishTransfer(sid);
-            } else {
-                abortTransfer(sid);
-            }
+            if (!sid.isEmpty() && appendTransferChunk(sid, base64Data)) finishTransfer(sid);
+            else abortTransfer(sid);
         }
     }
 }

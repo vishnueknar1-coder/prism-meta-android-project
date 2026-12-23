@@ -63,7 +63,7 @@
           await new Promise(r => setTimeout(r, 0));
         }
         bridge.releaseIncomingFile(item.id);
-        await onFileLoaded(item.name, item.mime, buf.subarray(0, offset));
+        await onFileLoaded(item.name, item.mime, buf.subarray(0, offset), Boolean(item.recovered));
         count++;
       } catch (e) {
         bridge.releaseIncomingFile(item.id);

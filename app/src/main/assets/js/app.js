@@ -134,7 +134,13 @@
 
     const hintEl = document.getElementById('metaHintBanner');
     if (hintEl) {
-      hintEl.textContent = risk.hint;
+      if (risk.hint) {
+        hintEl.innerHTML = `<div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2"><span>${escapeHtml(risk.hint)}</span><button type="button" id="btnPickOrigFallback" class="liquid-pill rounded-full px-3 py-1 text-[11px] font-semibold text-sky-300 shrink-0">Pick Original File</button></div>`;
+        const fbBtn = document.getElementById('btnPickOrigFallback');
+        if (fbBtn) fbBtn.addEventListener('click', () => document.getElementById('fileInput').click());
+      } else {
+        hintEl.innerHTML = '';
+      }
       hintEl.classList.toggle('hidden', !risk.hint);
     }
 
@@ -350,14 +356,19 @@
   });
 
   window.__prismPullPendingShares = async function () {
-    const loaded = await pullIncomingShares(async (name, mime, bytes) => {
+    let recoveredCount = 0;
+    const loaded = await pullIncomingShares(async (name, mime, bytes, recovered) => {
+      if (recovered) recoveredCount++;
       if (state.files.length === 1 && state.files[0].name === 'tokyo_night_photo.jpg' && !state.files[0].dirty) {
         if (state.files[0].previewUrl) URL.revokeObjectURL(state.files[0].previewUrl);
         state.files = [];
       }
       await addFileRecord(name, mime, bytes);
     });
-    if (loaded > 0) showToast(`Loaded ${loaded} shared file${loaded > 1 ? 's' : ''}`, 'success');
+    if (loaded > 0) {
+      const note = recoveredCount > 0 ? ' (original EXIF recovered)' : '';
+      showToast(`Loaded ${loaded} shared file${loaded > 1 ? 's' : ''}${note}`, 'success');
+    }
   };
 
   try {
