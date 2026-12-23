@@ -1,6 +1,8 @@
 package com.prismmeta.app;
 
+import android.Manifest;
 import android.annotation.SuppressLint;
+import android.content.pm.PackageManager;
 import android.content.ClipData;
 import android.content.ContentValues;
 import android.content.Intent;
@@ -23,6 +25,8 @@ import android.widget.Toast;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 
 import org.json.JSONArray;
@@ -142,6 +146,12 @@ public class MainActivity extends AppCompatActivity {
             }
         });
 
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_MEDIA_LOCATION)
+                != PackageManager.PERMISSION_GRANTED) {
+                ActivityCompat.requestPermissions(this, new String[]{ Manifest.permission.ACCESS_MEDIA_LOCATION }, 1001);
+            }
+        }
         handleIncomingIntent(getIntent());
         webView.loadUrl("file:///android_asset/index.html");
     }
@@ -202,7 +212,7 @@ public class MainActivity extends AppCompatActivity {
                     File dest = new File(dir, id + ".bin");
                     long total = 0;
 
-                    try (InputStream in = getContentResolver().openInputStream(uri);
+                    try (InputStream in = openOriginalOrFallback(uri);
                          FileOutputStream out = new FileOutputStream(dest)) {
                         if (in == null) continue;
                         byte[] buf = new byte[16384];
@@ -229,6 +239,17 @@ public class MainActivity extends AppCompatActivity {
         runOnUiThread(() -> webView.evaluateJavascript(
             "if (window.__prismPullPendingShares) { window.__prismPullPendingShares(); }", null
         ));
+    }
+
+    private InputStream openOriginalOrFallback(Uri uri) throws Exception {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && uri != null
+            && "content".equals(uri.getScheme()) && MediaStore.AUTHORITY.equals(uri.getAuthority())) {
+            try {
+                InputStream orig = getContentResolver().openInputStream(MediaStore.setRequireOriginal(uri));
+                if (orig != null) return orig;
+            } catch (Exception ignored) {}
+        }
+        return getContentResolver().openInputStream(uri);
     }
 
     private String resolveDisplayName(Uri uri) {
