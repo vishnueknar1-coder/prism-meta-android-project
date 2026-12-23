@@ -10,6 +10,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+  <script src="prism_v102.js"></script>
   <style>
     :root {
       --bg-base: #070b18;
@@ -450,6 +451,10 @@
           </div>
 
           <!-- Quick Scrub Actions -->
+          <label id="keepOrientationWrap" class="flex items-center justify-between gap-2 rounded-2xl px-3.5 py-2.5 mb-3 bg-white/5 border border-white/15 text-xs cursor-pointer select-none">
+            <span class="text-sec font-medium">Keep photo rotation (EXIF Orientation)</span>
+            <input id="chkKeepOrientation" type="checkbox" checked class="accent-sky-400 w-4 h-4 rounded" />
+          </label>
           <div class="grid grid-cols-1 gap-2.5">
             <button id="btnScrubAll" type="button" class="btn-liquid-danger rounded-2xl px-4 py-2.5 text-xs sm:text-sm font-semibold flex items-center justify-center gap-2">
               <i data-lucide="eraser" class="w-4 h-4"></i>
@@ -495,6 +500,10 @@
             <button id="btnDownloadClean" type="button" class="btn-liquid-primary rounded-2xl px-4 py-2.5 text-xs sm:text-sm font-semibold flex items-center justify-center gap-2">
               <i data-lucide="download-cloud" class="w-4 h-4"></i>
               <span>Download Edited File</span>
+            </button>
+            <button id="btnShareClean" type="button" class="liquid-pill rounded-2xl px-4 py-2.5 text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 text-sky-300">
+              <i data-lucide="share-2" class="w-4 h-4"></i>
+              <span>Share Clean File</span>
             </button>
             <button id="btnExportJson" type="button" class="liquid-pill rounded-2xl px-4 py-2 text-xs font-medium flex items-center justify-center gap-1.5">
               <i data-lucide="file-json" class="w-3.5 h-3.5"></i>
@@ -818,6 +827,10 @@
         if ((bytes.length >= 3 && readAscii(bytes, 0, 3) === 'ID3') || lower.endsWith('.mp3') || mimeType === 'audio/mpeg') return 'MP3';
         const headText = textDecoder.decode(bytes.slice(0, 512)).trim();
         if (lower.endsWith('.svg') || headText.includes('<svg')) return 'SVG';
+        if (window.PrismV102) {
+          const officeFmt = window.PrismV102.detectOfficeFormat(bytes, fileName, mimeType);
+          if (officeFmt) return officeFmt;
+        }
         return 'BINARY';
       }
 
@@ -1036,9 +1049,11 @@
         return concatUint8([new Uint8Array([0xff, 0xe1, (len >>> 8) & 0xff, len & 0xff]), payload]);
       }
 
-      function rebuildJpeg(origBytes, tags) {
+      function rebuildJpeg(origBytes, tags, keepOrientVal) {
         const chunks = [new Uint8Array([0xff, 0xd8])];
-        const app1 = buildExifApp1(tags);
+        const app1 = (window.PrismV102 && window.PrismV102.buildExifApp1WithOrientation)
+          ? window.PrismV102.buildExifApp1WithOrientation(tags, EXIF_KEY_TO_TAG, keepOrientVal)
+          : buildExifApp1(tags);
         if (app1) chunks.push(app1);
 
         // Add COM segment for Comment or custom tags
@@ -1439,7 +1454,7 @@
         return out;
       }
 
-      function parseFileBinary(bytes, fileName, mimeType) {
+      async function parseFileBinary(bytes, fileName, mimeType) {
         const format = detectFormat(bytes, fileName, mimeType);
         let parsed;
         if (format === 'JPEG') parsed = parseJpeg(bytes);
@@ -1448,17 +1463,23 @@
         else if (format === 'MP3') parsed = parseMp3(bytes);
         else if (format === 'SVG') parsed = parseSvg(bytes);
         else if (format === 'WEBP') parsed = parseWebp(bytes);
+        else if ((format === 'DOCX' || format === 'PPTX' || format === 'XLSX') && window.PrismV102) parsed = await window.PrismV102.parseOffice(bytes, format);
         else parsed = parseUniversal(bytes, fileName, mimeType);
         return { format, ...parsed };
       }
 
-      function buildProcessedBinary(item) {
-        if (item.format === 'JPEG') return rebuildJpeg(item.origBytes, item.tags);
+      async function buildProcessedBinary(item) {
+        if (item.format === 'JPEG') {
+          const chk = document.getElementById('chkKeepOrientation');
+          const keepOrient = (chk && chk.checked && item.origOrientation > 1) ? item.origOrientation : 0;
+          return rebuildJpeg(item.origBytes, item.tags, keepOrient);
+        }
         if (item.format === 'PNG') return rebuildPng(item.origBytes, item.tags);
         if (item.format === 'PDF') return rebuildPdf(item.origBytes, item.tags);
         if (item.format === 'MP3') return rebuildMp3(item.origBytes, item.tags);
         if (item.format === 'SVG') return rebuildSvg(item.origBytes, item.tags);
         if (item.format === 'WEBP') return rebuildWebp(item.origBytes, item.tags);
+        if ((item.format === 'DOCX' || item.format === 'PPTX' || item.format === 'XLSX') && window.PrismV102) return await window.PrismV102.rebuildOffice(item.origBytes, item.tags);
         return rebuildUniversal(item.origBytes, item.tags);
       }
 
@@ -1639,7 +1660,7 @@ trailer << /Root 1 0 R /Info 5 0 R >>
       }
 
       async function addFileRecord(name, mimeType, uint8Bytes) {
-        const parsed = parseFileBinary(uint8Bytes, name, mimeType);
+        const parsed = await parseFileBinary(uint8Bytes, name, mimeType);
         const id = 'f_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
         const origSha = await sha256Hex(uint8Bytes);
 
@@ -1654,6 +1675,7 @@ trailer << /Root 1 0 R /Info 5 0 R >>
           name,
           mimeType: mimeType || 'application/octet-stream',
           format: parsed.format,
+          origOrientation: (window.PrismV102 ? window.PrismV102.extractJpegOrientation(parsed.tags) : 1),
           origBytes: uint8Bytes,
           origTags: JSON.parse(JSON.stringify(parsed.tags)),
           tags: JSON.parse(JSON.stringify(parsed.tags)),
@@ -1673,11 +1695,10 @@ trailer << /Root 1 0 R /Info 5 0 R >>
       }
 
       async function recomputeProcessed(item) {
-        item.processedBytes = buildProcessedBinary(item);
+        item.processedBytes = await buildProcessedBinary(item);
         item.dirty = true;
         item.newSha = await sha256Hex(item.processedBytes);
-        // Re-parse segments of processed binary for live binary map
-        const reparsed = parseFileBinary(item.processedBytes, item.name, item.mimeType);
+        const reparsed = await parseFileBinary(item.processedBytes, item.name, item.mimeType);
         item.segments = reparsed.segments;
       }
 
@@ -1754,6 +1775,8 @@ trailer << /Root 1 0 R /Info 5 0 R >>
         riskBar.className = `h-full rounded-full transition-all duration-500 bg-gradient-to-r ${risk.barClass}`;
         document.getElementById('riskSummary').textContent = risk.text;
 
+        const orientWrap = document.getElementById('keepOrientationWrap');
+        if (orientWrap) orientWrap.classList.toggle('hidden', item.format !== 'JPEG');
         const hasGps = item.tags.some(t => t.isGps || /gps/i.test(t.key));
         const btnGps = document.getElementById('btnScrubGps');
         btnGps.disabled = !hasGps;
@@ -1991,14 +2014,14 @@ trailer << /Root 1 0 R /Info 5 0 R >>
         }
       });
 
-      document.getElementById('btnResetFile').addEventListener('click', () => {
+      document.getElementById('btnResetFile').addEventListener('click', async () => {
         const item = getActiveFile();
         if (!item) return;
         item.tags = JSON.parse(JSON.stringify(item.origTags));
         item.processedBytes = item.origBytes;
         item.newSha = item.origSha;
         item.dirty = false;
-        item.segments = parseFileBinary(item.origBytes, item.name, item.mimeType).segments;
+        item.segments = (await parseFileBinary(item.origBytes, item.name, item.mimeType)).segments;
         renderAll();
         showToast('Reverted to original file metadata', 'info');
       });
@@ -2088,13 +2111,23 @@ trailer << /Root 1 0 R /Info 5 0 R >>
       });
 
       // Download Helper (supports both Browser and Android WebView JS Bridge!)
-      function triggerFileDownload(uint8, filename, mimeType) {
-        if (window.AndroidBridge && typeof window.AndroidBridge.saveBase64File === 'function') {
-          let bin = '';
-          for (let i = 0; i < uint8.length; i++) bin += String.fromCharCode(uint8[i]);
-          window.AndroidBridge.saveBase64File(btoa(bin), filename, mimeType);
-          showToast(`Saved ${filename} to Android Downloads`, 'success');
+      async function triggerFileDownload(uint8, filename, mimeType, mode = 'download') {
+        if (window.PrismV102 && window.AndroidBridge && typeof window.AndroidBridge.beginTransfer === 'function') {
+          showToast(mode === 'share' ? `Preparing ${filename} to share...` : `Saving ${filename}...`, 'info');
+          const res = await window.PrismV102.chunkedBridgeTransfer(uint8, filename, mimeType, mode);
+          if (res.ok) {
+            showToast(mode === 'share' ? `Opened share sheet for ${filename}` : `Saved ${filename} to Downloads`, 'success');
+          } else {
+            showToast(`Transfer failed: ${res.error || res.result || 'unknown error'}`, 'danger');
+          }
           return;
+        }
+        if (mode === 'share' && navigator.share) {
+          const file = new File([uint8], filename, { type: mimeType || 'application/octet-stream' });
+          if (!navigator.canShare || navigator.canShare({ files: [file] })) {
+            await navigator.share({ files: [file], title: filename });
+            return;
+          }
         }
         const blob = new Blob([uint8], { type: mimeType });
         const url = URL.createObjectURL(blob);
@@ -2105,14 +2138,21 @@ trailer << /Root 1 0 R /Info 5 0 R >>
         a.click();
         a.remove();
         setTimeout(() => URL.revokeObjectURL(url), 1500);
+        showToast(`Downloaded ${filename}`, 'success');
       }
 
-      document.getElementById('btnDownloadClean').addEventListener('click', () => {
+      document.getElementById('btnDownloadClean').addEventListener('click', async () => {
         const item = getActiveFile();
         if (!item) return;
         const fname = (item.exportName || makeCleanFilename(item.name)).trim();
-        triggerFileDownload(item.processedBytes, fname, item.mimeType);
-        showToast(`Downloaded ${fname}`, 'success');
+        await triggerFileDownload(item.processedBytes, fname, item.mimeType, 'download');
+      });
+
+      document.getElementById('btnShareClean').addEventListener('click', async () => {
+        const item = getActiveFile();
+        if (!item) return;
+        const fname = (item.exportName || makeCleanFilename(item.name)).trim();
+        await triggerFileDownload(item.processedBytes, fname, item.mimeType, 'share');
       });
 
       document.getElementById('btnExportJson').addEventListener('click', () => {
@@ -2182,7 +2222,36 @@ trailer << /Root 1 0 R /Info 5 0 R >>
       } catch (e) {}
 
       // Load default real binary JPEG sample so app opens rich and immediately interactive
-      addFileRecord('tokyo_night_photo.jpg', 'image/jpeg', buildSampleJpegWithGps());
+      const chkKeepOrient = document.getElementById('chkKeepOrientation');
+      if (chkKeepOrient) {
+        chkKeepOrient.addEventListener('change', async () => {
+          const item = getActiveFile();
+          if (item && item.format === 'JPEG' && item.dirty) {
+            await recomputeProcessed(item);
+            renderLeftPanel(item);
+            renderStructure(item);
+          }
+        });
+      }
+
+      window.__prismPullPendingShares = async function () {
+        if (!window.PrismV102) return;
+        const loaded = await window.PrismV102.pullIncomingShares(async (name, mime, bytes) => {
+          if (state.files.length === 1 && state.files[0].name === 'tokyo_night_photo.jpg' && !state.files[0].dirty) {
+            if (state.files[0].previewUrl) URL.revokeObjectURL(state.files[0].previewUrl);
+            state.files = [];
+          }
+          await addFileRecord(name, mime, bytes);
+        });
+        if (loaded > 0) {
+          showToast(`Loaded ${loaded} shared file${loaded > 1 ? 's' : ''}`, 'success');
+        }
+      };
+
+      (async () => {
+        await addFileRecord('tokyo_night_photo.jpg', 'image/jpeg', buildSampleJpegWithGps());
+        await window.__prismPullPendingShares();
+      })();
     })();
   </script>
 </body>
