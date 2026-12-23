@@ -1457,9 +1457,9 @@
       async function parseFileBinary(bytes, fileName, mimeType) {
         const format = detectFormat(bytes, fileName, mimeType);
         let parsed;
-        if (format === 'JPEG') parsed = parseJpeg(bytes);
+        if (format === 'JPEG') parsed = (window.PrismV102 && window.PrismV102.parseJpegPro) ? window.PrismV102.parseJpegPro(bytes) : parseJpeg(bytes);
         else if (format === 'PNG') parsed = parsePng(bytes);
-        else if (format === 'PDF') parsed = parsePdf(bytes);
+        else if (format === 'PDF') parsed = (window.PrismV102 && window.PrismV102.parsePdfPro) ? await window.PrismV102.parsePdfPro(bytes) : parsePdf(bytes);
         else if (format === 'MP3') parsed = parseMp3(bytes);
         else if (format === 'SVG') parsed = parseSvg(bytes);
         else if (format === 'WEBP') parsed = parseWebp(bytes);
@@ -1472,10 +1472,10 @@
         if (item.format === 'JPEG') {
           const chk = document.getElementById('chkKeepOrientation');
           const keepOrient = (chk && chk.checked && item.origOrientation > 1) ? item.origOrientation : 0;
-          return rebuildJpeg(item.origBytes, item.tags, keepOrient);
+          return (window.PrismV102 && window.PrismV102.rebuildJpegPro) ? window.PrismV102.rebuildJpegPro(item.origBytes, item.tags, keepOrient) : rebuildJpeg(item.origBytes, item.tags, keepOrient);
         }
         if (item.format === 'PNG') return rebuildPng(item.origBytes, item.tags);
-        if (item.format === 'PDF') return rebuildPdf(item.origBytes, item.tags);
+        if (item.format === 'PDF') return (window.PrismV102 && window.PrismV102.rebuildPdfPro) ? window.PrismV102.rebuildPdfPro(item.origBytes, item.tags) : rebuildPdf(item.origBytes, item.tags);
         if (item.format === 'MP3') return rebuildMp3(item.origBytes, item.tags);
         if (item.format === 'SVG') return rebuildSvg(item.origBytes, item.tags);
         if (item.format === 'WEBP') return rebuildWebp(item.origBytes, item.tags);
@@ -2043,7 +2043,8 @@ trailer << /Root 1 0 R /Info 5 0 R >>
 
       // Inline Tag Editing & Deletion (delegated)
       const metadataListEl = document.getElementById('metadataList');
-      metadataListEl.addEventListener('input', async (e) => {
+      let __editDebounce = null;
+      metadataListEl.addEventListener('input', (e) => {
         const input = e.target.closest('[data-tag-input]');
         if (!input) return;
         const item = getActiveFile();
@@ -2051,9 +2052,12 @@ trailer << /Root 1 0 R /Info 5 0 R >>
         const tag = item.tags.find(t => t.id === input.getAttribute('data-tag-input'));
         if (!tag) return;
         tag.value = input.value;
-        await recomputeProcessed(item);
-        renderLeftPanel(item);
-        renderStructure(item);
+        clearTimeout(__editDebounce);
+        __editDebounce = setTimeout(async () => {
+          await recomputeProcessed(item);
+          renderLeftPanel(item);
+          renderStructure(item);
+        }, 250);
       });
 
       metadataListEl.addEventListener('click', async (e) => {
