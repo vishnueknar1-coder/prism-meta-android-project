@@ -3,6 +3,7 @@
     <style name="Theme.PrismMeta" parent="Theme.AppCompat.DayNight.NoActionBar">
         <item name="android:statusBarColor">#070B18</item>
         <item name="android:navigationBarColor">#070B18</item>
-        <item name="android:windowBackground">#070B18</item>
+        <item name="android:windowBackground">@drawable/splash_bg</item>
     </style>
 </resources>
+

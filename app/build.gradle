@@ -14,8 +14,28 @@ android {
         versionName "1.0.0"
     }
 
+    def keystoreFile = file("prismmeta.jks")
+    def hasReleaseKeystore = keystoreFile.exists() &&
+        System.getenv("KEYSTORE_PASSWORD") &&
+        System.getenv("KEY_ALIAS") &&
+        System.getenv("KEY_PASSWORD")
+
+    signingConfigs {
+        release {
+            if (hasReleaseKeystore) {
+                storeFile keystoreFile
+                storePassword System.getenv("KEYSTORE_PASSWORD")
+                keyAlias System.getenv("KEY_ALIAS")
+                keyPassword System.getenv("KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
+            if (hasReleaseKeystore) {
+                signingConfig signingConfigs.release
+            }
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
