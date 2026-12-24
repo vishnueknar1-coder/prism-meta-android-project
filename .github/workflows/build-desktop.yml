@@ -1,0 +1,168 @@
+name: Build PrismMeta Desktop (Windows, Linux, macOS)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "desktop/**"
+      - "app/src/main/assets/**"
+      - ".github/workflows/build-desktop.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-latest
+            os_name: windows
+            tauri_args: ""
+          - platform: ubuntu-22.04
+            os_name: linux
+            tauri_args: ""
+          - platform: macos-latest
+            os_name: macos
+            tauri_args: "--target universal-apple-darwin"
+
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux Tauri v2 dependencies
+        if: matrix.os_name == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf build-essential curl wget file libxdo-dev libssl-dev
+
+      - name: Setup Rust (Windows/Linux)
+        if: matrix.os_name != 'macos'
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup Rust (macOS Universal)
+        if: matrix.os_name == 'macos'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Cache Rust dependencies
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup Python for icon prep
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Sync version, frontend assets, and 1024px source icon
+        shell: bash
+        run: |
+          python -m pip install --quiet pillow
+          python - << 'PYEOF'
+          import json, re, shutil
+          from pathlib import Path
+          from PIL import Image, ImageDraw
+
+          gradle = Path("app/build.gradle").read_text(encoding="utf-8")
+          m = re.search(r'versionName\s+"([^"]+)"', gradle)
+          ver = m.group(1) if m else "1.0.6"
+
+          cfg_path = Path("desktop/src-tauri/tauri.conf.json")
+          cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+          cfg["version"] = ver
+          cfg_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+
+          cargo_path = Path("desktop/src-tauri/Cargo.toml")
+          cargo = re.sub(r'(?m)^version\s*=\s*"[^"]+"', f'version = "{ver}"', cargo_path.read_text(encoding="utf-8"), count=1)
+          cargo_path.write_text(cargo, encoding="utf-8")
+
+          dist = Path("desktop/dist")
+          if dist.exists():
+              shutil.rmtree(dist)
+          shutil.copytree("app/src/main/assets", dist)
+
+          # Pick largest existing Android launcher icon, else draw clean fallback
+          candidates = sorted(
+              [p for p in Path("app/src/main/res").rglob("ic_launcher*") if p.suffix.lower() in {".png", ".webp"}],
+              key=lambda p: p.stat().st_size,
+              reverse=True,
+          )
+          out_icon = Path("desktop/icon-source.png")
+          if candidates:
+              img = Image.open(candidates[0]).convert("RGBA").resize((1024, 1024), Image.LANCZOS)
+          else:
+              img = Image.new("RGBA", (1024, 1024), (15, 23, 42, 255))
+              draw = ImageDraw.Draw(img)
+              draw.rounded_rectangle((64, 64, 960, 960), radius=220, fill=(56, 189, 248, 255))
+              draw.polygon([(512, 200), (790, 760), (234, 760)], fill=(15, 23, 42, 255))
+          img.save(out_icon)
+          print(f"Synced version {ver}, dist, and icon from {candidates[0] if candidates else 'fallback'}")
+          PYEOF
+
+      - name: Generate native OS icons (.ico, .icns, .png)
+        working-directory: desktop
+        shell: bash
+        run: npx --yes @tauri-apps/cli@^2 icon icon-source.png -o src-tauri/icons
+
+      - name: Build native Tauri v2 bundle
+        working-directory: desktop
+        shell: bash
+        env:
+          NO_STRIP: "true"
+        run: npx --yes @tauri-apps/cli@^2 build ${{ matrix.tauri_args }}
+
+      - name: Collect installers
+        shell: bash
+        run: |
+          mkdir -p desktop-out
+          find desktop/src-tauri/target -path "*/release/bundle/*" -type f \( -name "*.exe" -o -name "*.msi" -o -name "*.dmg" -o -name "*.AppImage" -o -name "*.deb" \) -exec cp -v {} desktop-out/ \;
+          ls -lh desktop-out
+
+      - name: Upload OS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: prismmeta-${{ matrix.os_name }}
+          path: desktop-out/*
+          if-no-files-found: warn
+
+  publish-desktop:
+    needs: build-desktop
+    if: always() && (needs.build-desktop.result == 'success' || needs.build-desktop.result == 'failure')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all OS bundles
+        uses: actions/download-artifact@v4
+        with:
+          path: all-desktop-bundles
+          pattern: prismmeta-*
+          merge-multiple: true
+
+      - name: Attach desktop binaries to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VER=$(grep -m1 'versionName' app/build.gradle | sed -E 's/.*"([^"]+)".*/\1/')
+          TAG="v${VER}"
+          shopt -s nullglob
+          FILES=(all-desktop-bundles/*)
+          if [ ${#FILES[@]} -eq 0 ]; then
+            echo "No desktop bundles produced to publish."
+            exit 1
+          fi
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "PrismMeta ${TAG}" --notes "Cross-platform native release of PrismMeta ${TAG} (Android, Windows, Linux, macOS)."
+          fi
+          gh release upload "$TAG" "${FILES[@]}" --clobber

@@ -3,6 +3,10 @@
 
   const { showToast } = global.PrismUtils;
 
+  function isTauriDesktop() {
+    return Boolean(global.__TAURI__ && global.__TAURI__.core && typeof global.__TAURI__.core.invoke === 'function');
+  }
+
   function u8ToBase64(u8) {
     const parts = [];
     for (let i = 0; i < u8.length; i += 8192) {
@@ -16,6 +20,31 @@
     const out = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
     return out;
+  }
+
+  async function saveViaTauriDesktop(uint8, filename) {
+    const invoke = global.__TAURI__.core.invoke;
+    try {
+      const savePath = await invoke('desktop_pick_save_path', { defaultName: filename || 'cleaned_file' });
+      if (!savePath) {
+        showToast('Save cancelled', 'info');
+        return;
+      }
+      showToast(`Saving ${filename}...`, 'info');
+      const CHUNK = 256 * 1024;
+      for (let off = 0; off < uint8.length; off += CHUNK) {
+        const chunk = uint8.subarray(off, Math.min(uint8.length, off + CHUNK));
+        await invoke('desktop_write_chunk', {
+          path: savePath,
+          base64Chunk: u8ToBase64(chunk),
+          append: off > 0
+        });
+        await new Promise(r => setTimeout(r, 0));
+      }
+      showToast(`Saved: ${savePath}`, 'success');
+    } catch (err) {
+      showToast(`Save failed: ${err && err.message ? err.message : err}`, 'danger');
+    }
   }
 
   async function chunkedBridgeTransfer(uint8, filename, mimeType, mode) {
@@ -73,6 +102,10 @@
   }
 
   async function triggerFileDownload(uint8, filename, mimeType, mode = 'download') {
+    if (isTauriDesktop()) {
+      await saveViaTauriDesktop(uint8, filename);
+      return;
+    }
     if (global.AndroidBridge && typeof global.AndroidBridge.beginTransfer === 'function') {
       showToast(mode === 'share' ? `Preparing ${filename} to share...` : `Saving ${filename}...`, 'info');
       const res = await chunkedBridgeTransfer(uint8, filename, mimeType, mode);
@@ -95,5 +128,12 @@
     showToast(`Downloaded ${filename}`, 'success');
   }
 
-  global.PrismBridge = { chunkedBridgeTransfer, pullIncomingShares, triggerFileDownload };
+  if (isTauriDesktop()) {
+    document.addEventListener('DOMContentLoaded', () => {
+      const shareBtn = document.getElementById('btnShareClean');
+      if (shareBtn) shareBtn.classList.add('hidden');
+    });
+  }
+
+  global.PrismBridge = { isTauriDesktop, chunkedBridgeTransfer, pullIncomingShares, triggerFileDownload };
 })(window);

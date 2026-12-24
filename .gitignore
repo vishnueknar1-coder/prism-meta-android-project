@@ -1,0 +1,7 @@
+
+
+# Tauri desktop build outputs
+desktop/dist/
+desktop/icon-source.png
+desktop/src-tauri/target/
+desktop/src-tauri/icons/
